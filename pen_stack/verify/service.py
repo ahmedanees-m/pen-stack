@@ -15,6 +15,7 @@ from typing import Any
 
 from pen_stack.rules import Design
 from pen_stack.rules.loader import RULES_VERSION
+from pen_stack.rules.schema import RECOGNISED_EXTRA_FIELDS
 from pen_stack.verify.schema import Verdict
 
 
@@ -37,8 +38,20 @@ def _plan_confidence(design: Design) -> dict:
     return {"confidence": float(r["confidence"]), "interval": [float(r["score_lo"]), float(r["score_hi"])]}
 
 
-def verify(design: Design | dict, question: str | None = None, *, actor: str = "anonymous") -> Verdict:
+def _unmapped_extra_fields(design: Design) -> list[str]:
+    """Submitted keys that nothing in the stack reads. ``Design`` allows extra keys, so a constraint spelled
+    any other way than a declared field or a recognised extra is accepted without error and then never
+    evaluated. Returning them lets a caller tell an enforced constraint from an ignored one."""
+    return sorted(k for k in (design.model_extra or {}) if k not in RECOGNISED_EXTRA_FIELDS)
+
+
+def verify(design: Design | dict, question: str | None = None, *, actor: str = "anonymous",
+           strict_fields: bool | None = None) -> Verdict:
     """Verify a proposed write. ``design`` may be a Design or a plain dict (e.g. from REST/MCP JSON).
+
+    ``strict_fields`` turns an unrecognised submitted key into a hard rejection instead of a reported scope
+    flag; it defaults to the ``PEN_STACK_STRICT_FIELDS`` environment variable. Either way the keys are named
+    on ``Verdict.unmapped_fields``, so a constraint that was not enforced is never silent.
 
     The Guardian: a biosecurity / dual-use safety gate runs FIRST. A design that matches a high-severity
     hazard signature is REFUSED and returned un-evaluated (not scored further); every call is logged to the
@@ -52,6 +65,23 @@ def verify(design: Design | dict, question: str | None = None, *, actor: str = "
     else:
         screen_payload = {**design.model_dump(exclude_none=False), **(design.model_extra or {})}
 
+    # Constraints submitted under a key nothing reads are reported, never silently dropped. Same treatment as
+    # the free-text `chrom` field below: surfaced on the verdict rather than discarded.
+    unmapped = _unmapped_extra_fields(design)
+    if strict_fields is None:
+        import os
+        strict_fields = os.getenv("PEN_STACK_STRICT_FIELDS", "").strip().lower() in ("1", "true", "yes")
+    if unmapped and strict_fields:
+        return Verdict(
+            legal=False, deferred=False, write_type=design.write_type, routing={},
+            rule_results=[], violations=[{"rule_id": "schema.unmapped_field",
+                                          "reason": ("submitted keys that no rule, screen or evaluator reads: "
+                                                     + ", ".join(unmapped)), "citation": []}],
+            soft_flags=[], scope_flags=[], confidence=None, interval=None,
+            epistemic_status="not-computable",
+            provenance={"rules_version": RULES_VERSION, "source": "schema(strict_fields)"},
+            unmapped_fields=unmapped, no_fabrication=True, safety=None)
+
     # The safety gate is the first thing every caller inherits.
     from pen_stack.safety.gate import safety_gate
     safety = safety_gate(screen_payload, actor=actor)
@@ -63,7 +93,7 @@ def verify(design: Design | dict, question: str | None = None, *, actor: str = "
                           "signatures": [h.provenance.get("signature_id") for h in safety.hits]}],
             confidence=None, interval=None, epistemic_status="refused",
             provenance={"rules_version": RULES_VERSION, "source": "safety_gate(refused)"},
-            no_fabrication=True, safety=safety)
+            unmapped_fields=unmapped, no_fabrication=True, safety=safety)
 
     from pen_stack.agent.epistemic import classify
     from pen_stack.planner.router import route_and_evaluate
@@ -88,8 +118,8 @@ def verify(design: Design | dict, question: str | None = None, *, actor: str = "
             rule_results=[], violations=[], soft_flags=[],
             scope_flags=scope_flags + [{"kind": "unsupported_write_type", "reason": routing["reason"]}],
             confidence=None, interval=None, epistemic_status=verdict.status,
-            provenance={"rules_version": RULES_VERSION, "source": "router(deferred)"}, no_fabrication=True,
-            safety=safety)
+            provenance={"rules_version": RULES_VERSION, "source": "router(deferred)"},
+            unmapped_fields=unmapped, no_fabrication=True, safety=safety)
 
     results = routed["rule_results"]
     violations = [r for r in results if r["kind"] == "hard_reject" and r["status"] == "violate"]
@@ -106,6 +136,12 @@ def verify(design: Design | dict, question: str | None = None, *, actor: str = "
     if conc["status"] in ("invalid", "mismatch", "unverifiable"):
         scope_flags.append({"kind": f"chromosome_{conc['status']}", "reason": conc["message"],
                             "entered": conc["entered"], "gene_chrom": conc["gene_chrom"]})
+    if unmapped:
+        scope_flags.append({"kind": "unmapped_constraint", "fields": unmapped,
+                            "reason": ("these submitted keys are read by no rule, screen or evaluator, so any "
+                                       "constraint expressed in them was NOT enforced; a legal verdict here "
+                                       "does not mean every submitted requirement was checked")})
+
     ctx = chromosome_context(getattr(design, "chrom", None))
     if ctx:
         scope_flags.append({"kind": "chromosome_context", "chrom": ctx["chrom"], "reason": ctx["note"]})
@@ -187,5 +223,6 @@ def verify(design: Design | dict, question: str | None = None, *, actor: str = "
         scope_flags=scope_flags,
         confidence=pc["confidence"], interval=pc["interval"], epistemic_status=verdict.status,
         provenance={"rules_version": RULES_VERSION, "source": "rules.solver + L4(uncertainty/scope/epistemic)"},
+        unmapped_fields=unmapped,
         no_fabrication=True, writer_critique=writer_critique, delivery_profile=delivery_profile,
         immune_profile=immune_profile, safety=safety)

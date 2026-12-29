@@ -30,6 +30,10 @@ class Verdict(BaseModel):
     interval: list[float] | None = None
     epistemic_status: str = "not-computable"
     provenance: dict[str, Any] = Field(default_factory=dict)
+    unmapped_fields: list[str] = Field(default_factory=list) # submitted keys that no rule, screen or
+                                                     # evaluator reads: any constraint expressed in one of
+                                                     # them was NOT enforced, so a `legal` verdict does not
+                                                     # mean every submitted requirement was checked
     no_fabrication: bool = True
     writer_critique: dict[str, Any] | None = None # critique of a generated candidate writer
                                                      # (pass/flag + reasons); NEVER a claim that it works

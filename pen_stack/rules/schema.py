@@ -81,6 +81,30 @@ class Design(BaseModel):
     model_config = {"extra": "allow"} # forward-compatible with new dimensions
 
 
+# Extra keys that some part of the stack actually READS. ``Design`` accepts extra keys so the model stays
+# forward-compatible with new dimensions, but a key outside this set is carried and never evaluated: a
+# constraint spelled any other way would be accepted and left unenforced. ``verify()`` therefore reports
+# anything outside this set on the Verdict (``unmapped_fields`` plus an ``unmapped_constraint`` scope flag),
+# and refuses the design outright under strict mode, rather than dropping it quietly.
+# Keep in step with safety/gate.py, rules/evaluators.py, verify/service.py and design/space.py;
+# tests/test_unmapped_fields.py pins the biosecurity-gate half against gate.py automatically.
+RECOGNISED_EXTRA_FIELDS: frozenset[str] = frozenset({
+    # read by the biosecurity gate (safety/gate.py: _SIGNAL_TEXT_FIELDS, _SIGNAL_LIST_FIELDS)
+    "cargo_function", "function_annotation", "goal_function", "source_taxon", "organism",
+    "host_taxon", "cargo_sequence", "function_tags", "pfam_domains", "annotations",
+    # read by the rule evaluators (rules/evaluators.py)
+    "in_vivo", "notes",
+    # read by the verifier for the calibrated soft-axis confidence (verify/service.py)
+    "safety", "p_durable", "writer_activity", "ood_factor",
+    # read by the per-axis immune profile (verify/service.py)
+    "serotype", "pegylated",
+    # read when critiquing a generated writer (verify/service.py)
+    "writer_candidate_seq",
+    # propagated onto candidates by the design-space enumerator (design/space.py)
+    "delivery_tropism", "replication_competent",
+})
+
+
 class RuleResult(BaseModel):
     """Frozen: a rule's outcome cannot be edited after evaluation, so `status`/`kind` (and therefore
     `is_blocking`) cannot be flipped to turn a violation into a pass downstream."""
